@@ -10,4 +10,15 @@ async function showUser(user){authBox.hidden=true;dashboard.hidden=false;$("#use
 $("#logout").onclick=async()=>{try{await api("/api/auth/logout",{method:"POST"})}finally{dashboard.hidden=true;authBox.hidden=false;$("#ownerPanel").hidden=true;location.reload()}};
 $("#profileForm").onsubmit=async e=>{e.preventDefault();try{const data=await api("/api/account/profile",{method:"PATCH",body:JSON.stringify({name:$("#profileName").value})});$("#userName").textContent=data.user.name;message("#profileMessage",t("profile_saved"))}catch(err){message("#profileMessage",err.message)}};
 $("#projectForm").onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(e.currentTarget).entries());try{await api("/api/projects",{method:"POST",body:JSON.stringify(payload)});e.currentTarget.reset();message("#projectMessage",t("project_created"));await loadProjects()}catch(err){message("#projectMessage",err.message)}};
-(async()=>{const params=new URLSearchParams(location.search);if(params.get("login")==="discord_error")message("#authMessage",t("discord_login_error"));try{const {user}=await api("/api/auth/me");await showUser(user)}catch{authBox.hidden=false}})();
+(async()=>{
+  const params=new URLSearchParams(location.search);
+  const loginLink=$("#discordLogin");
+  const isGithubPages=location.hostname.endsWith("github.io");
+  if(isGithubPages){
+    message("#authMessage",t("backend_not_connected"));
+    if(loginLink){loginLink.removeAttribute("href");loginLink.setAttribute("aria-disabled","true");loginLink.classList.add("disabled");}
+    return;
+  }
+  if(params.get("login")==="discord_error")message("#authMessage",t("discord_login_error"));
+  try{const {user}=await api("/api/auth/me");await showUser(user)}catch{authBox.hidden=false}
+})();
