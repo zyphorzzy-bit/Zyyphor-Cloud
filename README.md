@@ -3,6 +3,8 @@
 Plataforma web de hospedagem e gerenciamento de projetos, com autenticação pelo Discord.
 
 ## Stack
+- TypeScript 5 (painel do cliente, compilado para JavaScript no navegador)
+- HTML5 e CSS3
 - Node.js 20+
 - Express
 - Armazenamento JSON local (adequado apenas para instância única e baixo volume)
