@@ -40,3 +40,7 @@ label{display:grid;gap:7px;margin:13px 0;color:#e3d9ec;font-size:13px}input,sele
 .btn.disabled,.btn[aria-disabled="true"]{opacity:.55;cursor:not-allowed;pointer-events:none}
 @media(max-width:760px){.hero{grid-template-columns:1fr;min-height:auto;padding:70px 0}.hero-visual{max-width:520px;width:100%;margin:0 auto}.visual-window{transform:none}.notice-card{align-items:flex-start;flex-direction:column}}
 @media(max-width:480px){.top{padding:0 16px}.top nav{gap:10px}.hero h1{font-size:43px}.visual-main{padding:20px}.visual-content{min-height:220px}.section{padding:48px 0}.notice-card{padding:22px}}
+
+.brand{display:inline-flex;align-items:center;gap:10px}
+.brand-logo{width:34px;height:34px;object-fit:contain;border-radius:8px;display:block}
+@media(max-width:480px){.brand-logo{width:30px;height:30px}}
