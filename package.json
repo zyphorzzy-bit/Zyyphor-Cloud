@@ -1,0 +1,18 @@
+{
+  "name": "zyphor-cloud",
+  "version": "2.0.0",
+  "private": true,
+  "description": "ZYPhor Cloud project platform",
+  "main": "backend/server.js",
+  "scripts": {
+    "start": "node backend/server.js",
+    "dev": "node --watch backend/server.js",
+    "check": "node --check backend/server.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0"
+  }
+}
