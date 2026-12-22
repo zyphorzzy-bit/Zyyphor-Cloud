@@ -108,7 +108,7 @@ app.post("/api/auth/login", async (req, res) => {
   if (!user) return res.status(401).json({ error: "E-mail ou senha incorretos." });
   const hash = await new Promise((resolve, reject) => crypto.scrypt(password, Buffer.from(user.salt, "hex"), 64, (e, key) => e ? reject(e) : resolve(key)));
   if (!safeEqual(hash.toString("hex"), user.passwordHash)) return res.status(401).json({ error: "E-mail ou senha incorretos." });
-  const token = makeSession(user.id);
+  const token = await makeSession(user.id);
   res.cookie("zyphor_session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 86400000, path: "/" });
   res.json({ user: publicUser(user) });
 });
