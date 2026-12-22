@@ -5,6 +5,7 @@ const rateLimit = require("express-rate-limit");
 const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { RUNTIMES } = require("../dist/backend/runtimes.js");
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -116,6 +117,7 @@ app.use("/api", (req, res, next) => {
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "ZYPhor Cloud", time: now() }));
 app.get("/api/plans", (_req, res) => res.json({ plans: PLANS }));
+app.get("/api/runtimes", (_req, res) => res.json({ runtimes: RUNTIMES }));
 
 app.get("/auth/discord", (req, res) => {
   if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_REDIRECT_URI) {
