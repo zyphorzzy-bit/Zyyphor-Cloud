@@ -13,7 +13,10 @@ const DATA_DIR = path.join(ROOT, "data");
 const STORE_FILE = path.join(DATA_DIR, "store.json");
 const SESSION_SECRET = String(process.env.SESSION_SECRET || "zyphor-cloud-development-secret-change-me");
 if (process.env.NODE_ENV === "production" && SESSION_SECRET.length < 32) throw new Error("Configure SESSION_SECRET com pelo menos 32 caracteres em produção.");
-const OWNER_EMAIL = String(process.env.OWNER_EMAIL || "").trim().toLowerCase();
+const DISCORD_CLIENT_ID = String(process.env.DISCORD_CLIENT_ID || "").trim();
+const DISCORD_CLIENT_SECRET = String(process.env.DISCORD_CLIENT_SECRET || "").trim();
+const DISCORD_REDIRECT_URI = String(process.env.DISCORD_REDIRECT_URI || "").trim();
+const OWNER_DISCORD_ID = String(process.env.OWNER_DISCORD_ID || "1533306874513068093").trim();
 const PROJECT_TYPES = new Set(["bot", "website", "web_app", "android_app", "ios_app", "desktop_app"]);
 const PLANS = [
   { id: "free", name: "Free", price: 0, projectLimit: 1 },
@@ -27,11 +30,8 @@ let store;
 let writeQueue = Promise.resolve();
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
-const cleanEmail = value => String(value || "").trim().toLowerCase();
-const publicUser = user => ({ id: user.id, name: user.name, email: user.email, role: user.role, plan: user.plan, createdAt: user.createdAt });
-function hashSessionToken(token) {
-  return crypto.createHmac("sha256", SESSION_SECRET).update(token).digest("hex");
-}
+const publicUser = user => ({ id: user.id, name: user.name, discordId: user.discordId, role: user.role, plan: user.plan, createdAt: user.createdAt });
+function hashSessionToken(token) { return crypto.createHmac("sha256", SESSION_SECRET).update(token).digest("hex"); }
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a)); const bb = Buffer.from(String(b));
   return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
@@ -49,6 +49,9 @@ function readCookie(req, name) {
   const prefix = name + "=";
   const item = (req.headers.cookie || "").split(";").map(part => part.trim()).find(part => part.startsWith(prefix));
   return item ? item.slice(prefix.length) : "";
+}
+function clearOAuthCookie(res) {
+  res.clearCookie("zyphor_oauth_state", { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/" });
 }
 async function init() {
   await fs.mkdir(DATA_DIR, { recursive: true });
@@ -71,19 +74,20 @@ async function makeSession(userId) {
   await save();
   return token;
 }
+function setSessionCookie(res, token) {
+  res.cookie("zyphor_session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 86400000, path: "/" });
+}
 function auth(req, res, next) {
   const token = readCookie(req, "zyphor_session");
   const tokenHash = token && hashSessionToken(token);
   const session = tokenHash && store.sessions.find(item => safeEqual(item.tokenHash, tokenHash));
-  if (!session || session.expiresAt < Date.now()) {
-    return res.status(401).json({ error: "Faça login para continuar." });
-  }
+  if (!session || session.expiresAt < Date.now()) return res.status(401).json({ error: "Entre com sua conta Discord para continuar." });
   const user = store.users.find(u => u.id === session.userId);
   if (!user) return res.status(401).json({ error: "Sessão inválida." });
   req.user = user; req.sessionToken = token; next();
 }
 function owner(req, res, next) {
-  if (req.user.role !== "owner") return res.status(403).json({ error: "Acesso restrito ao proprietário." });
+  if (req.user.role !== "owner" || req.user.discordId !== OWNER_DISCORD_ID) return res.status(403).json({ error: "Acesso restrito ao proprietário." });
   next();
 }
 function audit(actorId, action, details = {}) {
@@ -94,6 +98,7 @@ function audit(actorId, action, details = {}) {
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], scriptSrc: ["'self'"], imgSrc: ["'self'", "data:"], connectSrc: ["'self'"] } } }));
 app.use(express.json({ limit: "32kb" }));
+app.use("/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false }));
 app.use(express.static(path.join(ROOT, "public")));
 app.use("/api", (req, res, next) => {
@@ -111,33 +116,72 @@ app.use("/api", (req, res, next) => {
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "ZYPhor Cloud", time: now() }));
 app.get("/api/plans", (_req, res) => res.json({ plans: PLANS }));
-app.post("/api/auth/register", async (req, res) => {
-  const name = String(req.body.name || "").trim().slice(0, 60);
-  const email = cleanEmail(req.body.email);
-  const password = String(req.body.password || "");
-  if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 10 || password.length > 200) {
-    return res.status(400).json({ error: "Informe nome, e-mail válido e senha com pelo menos 10 caracteres." });
+
+app.get("/auth/discord", (req, res) => {
+  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_REDIRECT_URI) {
+    return res.status(503).send("Login Discord ainda não configurado no servidor.");
   }
-  if (store.users.some(u => u.email === email)) return res.status(409).json({ error: "Este e-mail já está cadastrado." });
-  const salt = crypto.randomBytes(16);
-  const hash = await new Promise((resolve, reject) => crypto.scrypt(password, salt, 64, (e, key) => e ? reject(e) : resolve(key)));
-  const isOwner = Boolean(OWNER_EMAIL) && email === OWNER_EMAIL;
-  const user = { id: id(), name, email, salt: salt.toString("hex"), passwordHash: hash.toString("hex"), role: isOwner ? "owner" : "user", plan: "free", createdAt: now() };
-  store.users.push(user); audit(user.id, "account.registered"); await save();
-  const token = await makeSession(user.id);
-  res.cookie("zyphor_session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 86400000, path: "/" });
-  res.status(201).json({ user: publicUser(user) });
+  const state = crypto.randomBytes(32).toString("hex");
+  res.cookie("zyphor_oauth_state", state, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 10 * 60 * 1000, path: "/" });
+  const query = new URLSearchParams({
+    client_id: DISCORD_CLIENT_ID,
+    response_type: "code",
+    redirect_uri: DISCORD_REDIRECT_URI,
+    scope: "identify",
+    state
+  });
+  res.redirect("https://discord.com/oauth2/authorize?" + query.toString());
 });
-app.post("/api/auth/login", async (req, res) => {
-  const email = cleanEmail(req.body.email); const password = String(req.body.password || "");
-  const user = store.users.find(u => u.email === email);
-  if (!user) return res.status(401).json({ error: "E-mail ou senha incorretos." });
-  const hash = await new Promise((resolve, reject) => crypto.scrypt(password, Buffer.from(user.salt, "hex"), 64, (e, key) => e ? reject(e) : resolve(key)));
-  if (!safeEqual(hash.toString("hex"), user.passwordHash)) return res.status(401).json({ error: "E-mail ou senha incorretos." });
-  const token = await makeSession(user.id);
-  res.cookie("zyphor_session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 86400000, path: "/" });
-  res.json({ user: publicUser(user) });
+
+app.get("/auth/discord/callback", async (req, res) => {
+  const expectedState = readCookie(req, "zyphor_oauth_state");
+  const receivedState = String(req.query.state || "");
+  clearOAuthCookie(res);
+  if (!expectedState || !receivedState || !safeEqual(expectedState, receivedState)) {
+    return res.status(400).send("Não foi possível validar o login Discord. Volte ao painel e tente novamente.");
+  }
+  if (req.query.error || !req.query.code) return res.redirect("/app.html?login=discord_error");
+  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_REDIRECT_URI) return res.status(503).send("Login Discord ainda não configurado no servidor.");
+  try {
+    const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: DISCORD_CLIENT_ID,
+        client_secret: DISCORD_CLIENT_SECRET,
+        grant_type: "authorization_code",
+        code: String(req.query.code),
+        redirect_uri: DISCORD_REDIRECT_URI
+      })
+    });
+    const tokenData = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokenData.access_token) throw new Error("Falha ao trocar o código OAuth.");
+    const discordResponse = await fetch("https://discord.com/api/users/@me", {
+      headers: { Authorization: "Bearer " + tokenData.access_token }
+    });
+    const discordUser = await discordResponse.json();
+    if (!discordResponse.ok || !/^[0-9]{17,20}$/.test(String(discordUser.id || ""))) throw new Error("Não foi possível obter a conta Discord.");
+    const discordId = String(discordUser.id);
+    const name = String(discordUser.global_name || discordUser.username || "Discord User").slice(0, 60);
+    let user = store.users.find(item => item.discordId === discordId);
+    if (!user) {
+      user = { id: id(), discordId, name, role: discordId === OWNER_DISCORD_ID ? "owner" : "user", plan: "free", createdAt: now() };
+      store.users.push(user);
+      audit(user.id, "account.discord_registered");
+    } else {
+      user.name = name;
+      if (discordId === OWNER_DISCORD_ID) user.role = "owner";
+    }
+    await save();
+    const sessionToken = await makeSession(user.id);
+    setSessionCookie(res, sessionToken);
+    res.redirect("/app.html");
+  } catch (error) {
+    console.error("Discord OAuth error:", error.message);
+    res.redirect("/app.html?login=discord_error");
+  }
 });
+
 app.get("/api/auth/me", auth, (req, res) => res.json({ user: publicUser(req.user) }));
 app.post("/api/auth/logout", async (req, res) => {
   const token = readCookie(req, "zyphor_session");
