@@ -14,9 +14,8 @@ const DATA_DIR = path.join(ROOT, "data");
 const STORE_FILE = path.join(DATA_DIR, "store.json");
 const SESSION_SECRET = String(process.env.SESSION_SECRET || "zyphor-cloud-development-secret-change-me");
 if (process.env.NODE_ENV === "production" && SESSION_SECRET.length < 32) throw new Error("Configure SESSION_SECRET com pelo menos 32 caracteres em produção.");
-const DISCORD_CLIENT_ID = String(process.env.DISCORD_CLIENT_ID || "").trim();
-const DISCORD_CLIENT_SECRET = String(process.env.DISCORD_CLIENT_SECRET || "").trim();
-const DISCORD_REDIRECT_URI = String(process.env.DISCORD_REDIRECT_URI || "").trim();
+const SUPABASE_URL = String(process.env.SUPABASE_URL || "").replace(/\/$/, "");
+const SUPABASE_ANON_KEY = String(process.env.SUPABASE_ANON_KEY || "").trim();
 const OWNER_DISCORD_ID = String(process.env.OWNER_DISCORD_ID || "1533306874513068093").trim();
 const PROJECT_TYPES = new Set(["bot", "website", "web_app", "android_app", "ios_app", "desktop_app"]);
 const PLANS = [
@@ -78,14 +77,25 @@ async function makeSession(userId) {
 function setSessionCookie(res, token) {
   res.cookie("zyphor_session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 86400000, path: "/" });
 }
-function auth(req, res, next) {
-  const token = readCookie(req, "zyphor_session");
-  const tokenHash = token && hashSessionToken(token);
-  const session = tokenHash && store.sessions.find(item => safeEqual(item.tokenHash, tokenHash));
-  if (!session || session.expiresAt < Date.now()) return res.status(401).json({ error: "Entre com sua conta Discord para continuar." });
-  const user = store.users.find(u => u.id === session.userId);
-  if (!user) return res.status(401).json({ error: "Sessão inválida." });
-  req.user = user; req.sessionToken = token; next();
+async function auth(req, res, next) {
+  try {
+    const header = String(req.get("authorization") || "");
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (!token || !SUPABASE_URL || !SUPABASE_ANON_KEY) return res.status(401).json({ error: "Entre com sua conta Discord pelo Supabase." });
+    const response = await fetch(SUPABASE_URL + "/auth/v1/user", { headers: { apikey: SUPABASE_ANON_KEY, Authorization: "Bearer " + token } });
+    const identity = await response.json().catch(() => ({}));
+    if (!response.ok || !identity.id) return res.status(401).json({ error: "Sessão Supabase inválida ou expirada." });
+    const discordIdentity = (identity.identities || []).find(item => item.provider === "discord");
+    const data = discordIdentity && discordIdentity.identity_data || {};
+    const discordId = String(data.provider_id || data.sub || identity.user_metadata && identity.user_metadata.provider_id || "");
+    if (!/^[0-9]{17,20}$/.test(discordId)) return res.status(403).json({ error: "A conta precisa estar autenticada pelo Discord." });
+    let user = store.users.find(item => item.supabaseId === identity.id || item.discordId === discordId);
+    const metadata = identity.user_metadata || {};
+    const name = String(metadata.full_name || metadata.name || metadata.user_name || "Discord User").slice(0, 60);
+    if (!user) { user = { id: id(), supabaseId: identity.id, discordId, name, role: discordId === OWNER_DISCORD_ID ? "owner" : "user", plan: "free", createdAt: now() }; store.users.push(user); audit(user.id, "account.supabase_discord_registered"); }
+    else { user.supabaseId = identity.id; user.discordId = discordId; user.name = name; if (discordId === OWNER_DISCORD_ID) user.role = "owner"; }
+    await save(); req.user = user; next();
+  } catch (error) { console.error("Supabase auth error:", error.message); res.status(503).json({ error: "Não foi possível validar sua sessão no Supabase." }); }
 }
 function owner(req, res, next) {
   if (req.user.role !== "owner" || req.user.discordId !== OWNER_DISCORD_ID) return res.status(403).json({ error: "Acesso restrito ao proprietário." });
@@ -119,82 +129,10 @@ app.get("/api/health", (_req, res) => res.json({ ok: true, service: "ZYPhor Clou
 app.get("/api/plans", (_req, res) => res.json({ plans: PLANS }));
 app.get("/api/runtimes", (_req, res) => res.json({ runtimes: RUNTIMES }));
 
-app.get("/auth/discord", (req, res) => {
-  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_REDIRECT_URI) {
-    return res.status(503).send("Login Discord ainda não configurado no servidor.");
-  }
-  const state = crypto.randomBytes(32).toString("hex");
-  res.cookie("zyphor_oauth_state", state, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 10 * 60 * 1000, path: "/" });
-  const query = new URLSearchParams({
-    client_id: DISCORD_CLIENT_ID,
-    response_type: "code",
-    redirect_uri: DISCORD_REDIRECT_URI,
-    scope: "identify",
-    state
-  });
-  res.redirect("https://discord.com/oauth2/authorize?" + query.toString());
-});
-
-app.get("/auth/discord/callback", async (req, res) => {
-  const expectedState = readCookie(req, "zyphor_oauth_state");
-  const receivedState = String(req.query.state || "");
-  clearOAuthCookie(res);
-  if (!expectedState || !receivedState || !safeEqual(expectedState, receivedState)) {
-    return res.status(400).send("Não foi possível validar o login Discord. Volte ao painel e tente novamente.");
-  }
-  if (req.query.error || !req.query.code) return res.redirect("/app.html?login=discord_error");
-  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_REDIRECT_URI) return res.status(503).send("Login Discord ainda não configurado no servidor.");
-  try {
-    const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: DISCORD_CLIENT_ID,
-        client_secret: DISCORD_CLIENT_SECRET,
-        grant_type: "authorization_code",
-        code: String(req.query.code),
-        redirect_uri: DISCORD_REDIRECT_URI
-      })
-    });
-    const tokenData = await tokenResponse.json();
-    if (!tokenResponse.ok || !tokenData.access_token) throw new Error("Falha ao trocar o código OAuth.");
-    const discordResponse = await fetch("https://discord.com/api/users/@me", {
-      headers: { Authorization: "Bearer " + tokenData.access_token }
-    });
-    const discordUser = await discordResponse.json();
-    if (!discordResponse.ok || !/^[0-9]{17,20}$/.test(String(discordUser.id || ""))) throw new Error("Não foi possível obter a conta Discord.");
-    const discordId = String(discordUser.id);
-    const name = String(discordUser.global_name || discordUser.username || "Discord User").slice(0, 60);
-    let user = store.users.find(item => item.discordId === discordId);
-    if (!user) {
-      user = { id: id(), discordId, name, role: discordId === OWNER_DISCORD_ID ? "owner" : "user", plan: "free", createdAt: now() };
-      store.users.push(user);
-      audit(user.id, "account.discord_registered");
-    } else {
-      user.name = name;
-      if (discordId === OWNER_DISCORD_ID) user.role = "owner";
-    }
-    await save();
-    const sessionToken = await makeSession(user.id);
-    setSessionCookie(res, sessionToken);
-    res.redirect("/app.html");
-  } catch (error) {
-    console.error("Discord OAuth error:", error.message);
-    res.redirect("/app.html?login=discord_error");
-  }
-});
-
+app.get("/api/auth/config", (_req, res) => res.json({ url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY, configured: Boolean(SUPABASE_URL && SUPABASE_ANON_KEY) }));
 app.get("/api/auth/me", auth, (req, res) => res.json({ user: publicUser(req.user) }));
-app.post("/api/auth/logout", async (req, res) => {
-  const token = readCookie(req, "zyphor_session");
-  if (token) {
-    const tokenHash = hashSessionToken(token);
-    store.sessions = store.sessions.filter(session => !safeEqual(session.tokenHash, tokenHash));
-    await save();
-  }
-  res.clearCookie("zyphor_session", { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/" });
-  res.json({ ok: true });
-});
+app.post("/api/auth/logout", (_req, res) => res.json({ ok: true }));
+
 app.patch("/api/account/profile", auth, async (req, res) => {
   const name = String(req.body.name || "").trim().slice(0, 60);
   if (name.length < 2) return res.status(400).json({ error: "O nome precisa ter pelo menos 2 caracteres." });
