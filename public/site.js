@@ -30,7 +30,7 @@ function renderPlans(plans) {
 
     const link = document.createElement("a");
     link.className = "btn";
-    link.href = "/app.html";
+    link.href = "./app.html";
     link.textContent = t("get_started");
 
     card.append(name, price, limit, link);
@@ -38,7 +38,7 @@ function renderPlans(plans) {
   }
 }
 
-fetch("/api/plans", {headers:{"Accept":"application/json"}})
+fetch("./api/plans", {headers:{"Accept":"application/json"}})
   .then(response => {
     if (!response.ok) throw new Error("API indisponível");
     return response.json();
