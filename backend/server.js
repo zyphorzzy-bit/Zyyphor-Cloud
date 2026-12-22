@@ -23,6 +23,7 @@ const PLANS = [
 ];
 
 let store;
+let writeQueue = Promise.resolve();
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 const cleanEmail = value => String(value || "").trim().toLowerCase();
@@ -32,9 +33,18 @@ function safeEqual(a, b) {
   return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
 }
 async function save() {
-  const tmp = STORE_FILE + ".tmp";
-  await fs.writeFile(tmp, JSON.stringify(store, null, 2), { mode: 0o600 });
-  await fs.rename(tmp, STORE_FILE);
+  const snapshot = JSON.stringify(store, null, 2);
+  writeQueue = writeQueue.catch(() => {}).then(async () => {
+    const tmp = STORE_FILE + "." + crypto.randomBytes(8).toString("hex") + ".tmp";
+    await fs.writeFile(tmp, snapshot, { mode: 0o600 });
+    await fs.rename(tmp, STORE_FILE);
+  });
+  return writeQueue;
+}
+function readCookie(req, name) {
+  const prefix = name + "=";
+  const item = (req.headers.cookie || "").split(";").map(part => part.trim()).find(part => part.startsWith(prefix));
+  return item ? item.slice(prefix.length) : "";
 }
 async function init() {
   await fs.mkdir(DATA_DIR, { recursive: true });
@@ -58,7 +68,7 @@ async function makeSession(userId) {
   return token;
 }
 function auth(req, res, next) {
-  const token = req.headers.cookie?.split(";").map(v => v.trim()).find(v => v.startsWith("zyphor_session="))?.slice("zyphor_session=".length);
+  const token = readCookie(req, "zyphor_session");
   const tokenHash = token && crypto.createHash("sha256").update(token).digest("hex");
   const session = tokenHash && store.sessions.find(item => safeEqual(item.tokenHash, tokenHash));
   if (!session || session.expiresAt < Date.now()) {
@@ -82,6 +92,7 @@ app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], 
 app.use(express.json({ limit: "32kb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false }));
 app.use(express.static(path.join(ROOT, "public")));
+app.use("/api", (req, res, next) => {\n  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {\n    const origin = req.get("origin");\n    const fetchSite = req.get("sec-fetch-site");\n    if (fetchSite === "cross-site") return res.status(403).json({ error: "Solicitação de outra origem bloqueada." });\n    if (origin) {\n      try { if (new URL(origin).host !== req.get("host")) return res.status(403).json({ error: "Origem da solicitação não permitida." }); }\n      catch { return res.status(403).json({ error: "Cabeçalho de origem inválido." }); }\n    }\n  }\n  next();\n});
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "ZYPhor Cloud", time: now() }));
 app.get("/api/plans", (_req, res) => res.json({ plans: PLANS }));
@@ -114,7 +125,7 @@ app.post("/api/auth/login", async (req, res) => {
 });
 app.get("/api/auth/me", auth, (req, res) => res.json({ user: publicUser(req.user) }));
 app.post("/api/auth/logout", async (req, res) => {
-  const token = req.headers.cookie?.split(";").map(v => v.trim()).find(v => v.startsWith("zyphor_session="))?.slice("zyphor_session=".length);
+  const token = readCookie(req, "zyphor_session");
   if (token) {
     const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
     store.sessions = store.sessions.filter(session => !safeEqual(session.tokenHash, tokenHash));
@@ -167,6 +178,6 @@ app.post("/api/payments/checkout", auth, rateLimit({ windowMs: 60 * 60 * 1000, l
 app.post("/api/webhooks/wyvipay", rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-7", legacyHeaders: false }), (_req, res) => {
   res.status(503).json({ error: "Webhook desativado até implementar a validação oficial da assinatura WyviPay." });
 });
-app.get("*", (_req, res) => res.sendFile(path.join(ROOT, "public", "index.html")));
+app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não encontrada." }));\napp.use((err, _req, res, _next) => {\n  if (res.headersSent) return;\n  const status = err.status === 400 ? 400 : 500;\n  res.status(status).json({ error: status === 400 ? "JSON inválido na solicitação." : "Erro interno do servidor." });\n});\napp.get("*", (_req, res) => res.sendFile(path.join(ROOT, "public", "index.html")));
 
 init().then(() => app.listen(PORT, () => console.log("ZYPhor Cloud listening on " + PORT))).catch(err => { console.error(err); process.exit(1); });
