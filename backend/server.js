@@ -142,7 +142,7 @@ app.get("/api/auth/me", auth, (req, res) => res.json({ user: publicUser(req.user
 app.post("/api/auth/logout", async (req, res) => {
   const token = readCookie(req, "zyphor_session");
   if (token) {
-    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const tokenHash = hashSessionToken(token);
     store.sessions = store.sessions.filter(session => !safeEqual(session.tokenHash, tokenHash));
     await save();
   }
