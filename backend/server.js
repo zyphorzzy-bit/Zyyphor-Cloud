@@ -11,7 +11,8 @@ const PORT = Number(process.env.PORT || 3000);
 const ROOT = path.join(__dirname, "..");
 const DATA_DIR = path.join(ROOT, "data");
 const STORE_FILE = path.join(DATA_DIR, "store.json");
-const SESSION_SECRET = process.env.SESSION_SECRET || "";
+const SESSION_SECRET = String(process.env.SESSION_SECRET || "zyphor-cloud-development-secret-change-me");
+if (process.env.NODE_ENV === "production" && SESSION_SECRET.length < 32) throw new Error("Configure SESSION_SECRET com pelo menos 32 caracteres em produção.");
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || "").trim().toLowerCase();
 const PROJECT_TYPES = new Set(["bot", "website", "web_app", "android_app", "ios_app", "desktop_app"]);
 const PLANS = [
@@ -28,6 +29,9 @@ const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 const cleanEmail = value => String(value || "").trim().toLowerCase();
 const publicUser = user => ({ id: user.id, name: user.name, email: user.email, role: user.role, plan: user.plan, createdAt: user.createdAt });
+function hashSessionToken(token) {
+  return crypto.createHmac("sha256", SESSION_SECRET).update(token).digest("hex");
+}
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a)); const bb = Buffer.from(String(b));
   return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
@@ -60,7 +64,7 @@ async function init() {
 }
 async function makeSession(userId) {
   const token = crypto.randomBytes(32).toString("hex");
-  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const tokenHash = hashSessionToken(token);
   const expiresAt = Date.now() + 7 * 86400000;
   store.sessions = store.sessions.filter(session => session.expiresAt > Date.now());
   store.sessions.push({ tokenHash, userId, expiresAt, createdAt: now() });
@@ -69,7 +73,7 @@ async function makeSession(userId) {
 }
 function auth(req, res, next) {
   const token = readCookie(req, "zyphor_session");
-  const tokenHash = token && crypto.createHash("sha256").update(token).digest("hex");
+  const tokenHash = token && hashSessionToken(token);
   const session = tokenHash && store.sessions.find(item => safeEqual(item.tokenHash, tokenHash));
   if (!session || session.expiresAt < Date.now()) {
     return res.status(401).json({ error: "Faça login para continuar." });
