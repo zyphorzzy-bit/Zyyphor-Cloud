@@ -13,7 +13,6 @@ const DATA_DIR = path.join(ROOT, "data");
 const STORE_FILE = path.join(DATA_DIR, "store.json");
 const SESSION_SECRET = process.env.SESSION_SECRET || "";
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || "").trim().toLowerCase();
-const sessions = new Map();
 const PROJECT_TYPES = new Set(["bot", "website", "web_app", "android_app", "ios_app", "desktop_app"]);
 const PLANS = [
   { id: "free", name: "Free", price: 0, projectLimit: 1 },
@@ -45,18 +44,24 @@ async function init() {
     store = { users: [], projects: [], payments: [], audit: [] };
     await save();
   }
-  for (const key of ["users", "projects", "payments", "audit"]) if (!Array.isArray(store[key])) store[key] = [];
+  for (const key of ["users", "projects", "payments", "audit", "sessions"]) if (!Array.isArray(store[key])) store[key] = [];
+  store.sessions = store.sessions.filter(session => session.expiresAt > Date.now());
+  await save();
 }
-function makeSession(userId) {
+async function makeSession(userId) {
   const token = crypto.randomBytes(32).toString("hex");
-  sessions.set(token, { userId, expires: Date.now() + 7 * 86400000 });
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const expiresAt = Date.now() + 7 * 86400000;
+  store.sessions = store.sessions.filter(session => session.expiresAt > Date.now());
+  store.sessions.push({ tokenHash, userId, expiresAt, createdAt: now() });
+  await save();
   return token;
 }
 function auth(req, res, next) {
   const token = req.headers.cookie?.split(";").map(v => v.trim()).find(v => v.startsWith("zyphor_session="))?.slice("zyphor_session=".length);
-  const session = token && sessions.get(token);
-  if (!session || session.expires < Date.now()) {
-    if (token) sessions.delete(token);
+  const tokenHash = token && crypto.createHash("sha256").update(token).digest("hex");
+  const session = tokenHash && store.sessions.find(item => safeEqual(item.tokenHash, tokenHash));
+  if (!session || session.expiresAt < Date.now()) {
     return res.status(401).json({ error: "Faça login para continuar." });
   }
   const user = store.users.find(u => u.id === session.userId);
@@ -93,7 +98,7 @@ app.post("/api/auth/register", async (req, res) => {
   const isOwner = Boolean(OWNER_EMAIL) && email === OWNER_EMAIL;
   const user = { id: id(), name, email, salt: salt.toString("hex"), passwordHash: hash.toString("hex"), role: isOwner ? "owner" : "user", plan: "free", createdAt: now() };
   store.users.push(user); audit(user.id, "account.registered"); await save();
-  const token = makeSession(user.id);
+  const token = await makeSession(user.id);
   res.cookie("zyphor_session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 86400000, path: "/" });
   res.status(201).json({ user: publicUser(user) });
 });
@@ -108,11 +113,23 @@ app.post("/api/auth/login", async (req, res) => {
   res.json({ user: publicUser(user) });
 });
 app.get("/api/auth/me", auth, (req, res) => res.json({ user: publicUser(req.user) }));
-app.post("/api/auth/logout", (req, res) => {
+app.post("/api/auth/logout", async (req, res) => {
   const token = req.headers.cookie?.split(";").map(v => v.trim()).find(v => v.startsWith("zyphor_session="))?.slice("zyphor_session=".length);
-  if (token) sessions.delete(token);
+  if (token) {
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    store.sessions = store.sessions.filter(session => !safeEqual(session.tokenHash, tokenHash));
+    await save();
+  }
   res.clearCookie("zyphor_session", { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/" });
   res.json({ ok: true });
+});
+app.patch("/api/account/profile", auth, async (req, res) => {
+  const name = String(req.body.name || "").trim().slice(0, 60);
+  if (name.length < 2) return res.status(400).json({ error: "O nome precisa ter pelo menos 2 caracteres." });
+  req.user.name = name;
+  audit(req.user.id, "account.profile.updated");
+  await save();
+  res.json({ user: publicUser(req.user) });
 });
 app.get("/api/projects", auth, (req, res) => {
   res.json({ projects: store.projects.filter(p => p.userId === req.user.id).sort((a,b) => b.createdAt.localeCompare(a.createdAt)) });
@@ -144,10 +161,10 @@ app.patch("/api/owner/users/:userId/plan", auth, owner, async (req, res) => {
   user.plan = plan.id; audit(req.user.id, "owner.plan.changed", { userId: user.id, plan: plan.id }); await save();
   res.json({ user: publicUser(user) });
 });
-app.post("/api/payments/checkout", auth, (_req, res) => {
+app.post("/api/payments/checkout", auth, rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: "draft-7", legacyHeaders: false }), (_req, res) => {
   res.status(503).json({ error: "Checkout Pix temporariamente indisponível: integração WyviPay ainda não foi configurada e validada." });
 });
-app.post("/api/webhooks/wyvipay", (_req, res) => {
+app.post("/api/webhooks/wyvipay", rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-7", legacyHeaders: false }), (_req, res) => {
   res.status(503).json({ error: "Webhook desativado até implementar a validação oficial da assinatura WyviPay." });
 });
 app.get("*", (_req, res) => res.sendFile(path.join(ROOT, "public", "index.html")));
