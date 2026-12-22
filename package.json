@@ -7,8 +7,8 @@
   "scripts": {
     "start": "node backend/server.js",
     "dev": "npm run build -- --watch",
-    "check": "tsc -p tsconfig.json --noEmit && node --check backend/server.js && node --check public/i18n.js && node --check public/site.js",
-    "build": "tsc -p tsconfig.json"
+    "check": "npm run build && node --check backend/server.js && node --check public/i18n.js && node --check public/site.js",
+    "build": "tsc -p tsconfig.json && tsc -p backend/tsconfig.json"
   },
   "engines": {
     "node": ">=20"
